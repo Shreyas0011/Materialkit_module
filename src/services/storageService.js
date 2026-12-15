@@ -4,15 +4,29 @@
 // =========================================================================
 
 import { INITIAL_USERS, INITIAL_INVENTORY, INITIAL_STUDENTS } from '../data/initialData';
-import { getKitItemsForDivision, calculateStudentKitProgress } from '../data/kitConfig';
+import { KIT_ITEMS_CATALOG, getKitItemsForDivision, calculateStudentKitProgress } from '../data/kitConfig';
+import {
+  secureRandomInt,
+  hashPassword,
+  verifyPassword,
+  validatePasswordStrength,
+  sanitizeText,
+  maskEmail
+} from './securityService';
 
 const STORAGE_KEYS = {
   STUDENTS: 'overall360_kit_students_v1',
   INVENTORY: 'overall360_kit_inventory_v1',
+  KIT_CATALOG: 'overall360_kit_catalog_v1',
   CURRENT_USER: 'overall360_kit_current_user_v1',
   AUDIT_LOGS: 'overall360_kit_audit_logs_v1',
-  CUSTOM_USERS: 'overall360_kit_users_v1'
+  CUSTOM_USERS: 'overall360_kit_users_v1',
+  STAFF_CREDENTIALS: 'overall360_kit_staff_credentials_v2'
 };
+
+// Pre-derived PBKDF2-SHA256 (100k iterations) local demo bootstrap digest (never stored in plaintext)
+const DEMO_BOOTSTRAP_SALT = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+const DEMO_BOOTSTRAP_HASH = 'f9afe371d9faabafc81ebf27026dbe1d3b7bfd793bed1ec340c02ba645b49c15';
 
 // Safe storage wrapper
 function safeGet(key, fallback) {
@@ -38,13 +52,36 @@ function safeSet(key, value) {
 // Student Methods
 // ---------------------------------------------------------------------------
 
+function normalizeStudent(student) {
+  if (!student || typeof student !== 'object') return student;
+
+  const rawSizes = student.preferredSizes || {};
+  const normalizedSizes = {
+    ...rawSizes,
+    ...(rawSizes.uniformSize && !rawSizes.uniform ? { uniform: rawSizes.uniformSize } : {}),
+    ...(rawSizes.shoeSize && !rawSizes.shoes ? { shoes: rawSizes.shoeSize } : {}),
+    ...(rawSizes.shirtSize && !rawSizes.shirt ? { shirt: rawSizes.shirtSize } : {})
+  };
+
+  return {
+    ...student,
+    grade: student.grade || student.classGrade || '',
+    rollNumber: student.rollNumber || student.rollNo || '',
+    satsNumber: student.satsNumber || student.satsNo || '',
+    phone: student.phone || student.contact || '',
+    guardianPhone: student.guardianPhone || student.guardianContact || '',
+    preferredSizes: normalizedSizes
+  };
+}
+
 export function getStudents() {
   const students = safeGet(STORAGE_KEYS.STUDENTS, null);
   if (!students || !Array.isArray(students) || students.length === 0) {
-    safeSet(STORAGE_KEYS.STUDENTS, INITIAL_STUDENTS);
-    return INITIAL_STUDENTS;
+    const normalizedInitial = INITIAL_STUDENTS.map(normalizeStudent);
+    safeSet(STORAGE_KEYS.STUDENTS, normalizedInitial);
+    return normalizedInitial;
   }
-  return students;
+  return students.map(normalizeStudent);
 }
 
 export function saveStudents(students) {
@@ -75,24 +112,24 @@ export function addStudent(newStudentData) {
   });
 
   const student = {
-    id: `std-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-    studentId: newStudentData.studentId || `TGIS-2026-${Math.floor(100 + Math.random() * 900)}`,
-    satsNumber: newStudentData.satsNumber || `SATS-2026-${Math.floor(100000 + Math.random() * 900000)}`,
-    name: newStudentData.name || 'New Student',
-    email: newStudentData.email || '',
-    phone: newStudentData.phone || '',
+    ...newStudentData,
+    id: `std-${Date.now()}-${secureRandomInt(100, 999)}`,
+    studentId: sanitizeText(newStudentData.studentId, 40) || `TGIS-2026-${secureRandomInt(100, 999)}`,
+    satsNumber: sanitizeText(newStudentData.satsNumber, 40) || `SATS-2026-${secureRandomInt(100000, 999999)}`,
+    name: sanitizeText(newStudentData.name, 100) || 'New Student',
+    email: sanitizeText(newStudentData.email, 120),
+    phone: sanitizeText(newStudentData.phone, 24),
     division: division,
-    grade: newStudentData.grade || '',
-    section: newStudentData.section || 'A',
-    rollNumber: newStudentData.rollNumber || '01',
-    voucherCode: `KIT-${division.toUpperCase().substring(0, 3)}-${Math.floor(1000 + Math.random() * 9000)}`,
-    guardianName: newStudentData.guardianName || '',
-    guardianPhone: newStudentData.guardianPhone || '',
+    grade: sanitizeText(newStudentData.grade, 60),
+    section: sanitizeText(newStudentData.section, 10) || 'A',
+    rollNumber: sanitizeText(newStudentData.rollNumber, 24) || '01',
+    voucherCode: `KIT-${division.toUpperCase().substring(0, 3)}-${secureRandomInt(1000, 9999)}`,
+    guardianName: sanitizeText(newStudentData.guardianName, 100),
+    guardianPhone: sanitizeText(newStudentData.guardianPhone, 24),
     academicYear: '2026-2027',
     preferredSizes: newStudentData.preferredSizes || {},
     collectedItems: collectedItems,
-    collectionLogs: [],
-    ...newStudentData
+    collectionLogs: []
   };
 
   const updated = [student, ...students];
@@ -234,7 +271,10 @@ export function issueStudentItems(studentId, itemIds = [], options = {}) {
     studentId: student.id,
     studentName: student.name,
     division: student.division,
-    details: `Issued ${newlyIssuedItems.length} items (${newlyIssuedItems.join(', ')}) to ${student.name} by ${staffName}. Overall status: ${progress.status}`
+    details:
+      newlyIssuedItems.length > 0
+        ? `Issued ${newlyIssuedItems.length} item${newlyIssuedItems.length === 1 ? '' : 's'} (${newlyIssuedItems.join(', ')}) to ${student.name} by ${staffName}. Overall status: ${progress.status}`
+        : `Updated kit item details (${itemIds.join(', ')}) for ${student.name} by ${staffName}. Overall status: ${progress.status}`
   });
 
   return { student: updatedStudent, progress, newlyIssuedItems };
@@ -345,6 +385,43 @@ export function adjustInventoryItem(division, itemId, totalStock, reserved = nul
   return inv;
 }
 
+export function getKitCatalog() {
+  const catalog = safeGet(STORAGE_KEYS.KIT_CATALOG, null);
+  if (!catalog || typeof catalog !== 'object') {
+    const initialClone = JSON.parse(JSON.stringify(KIT_ITEMS_CATALOG));
+    safeSet(STORAGE_KEYS.KIT_CATALOG, initialClone);
+    return initialClone;
+  }
+  return catalog;
+}
+
+export function saveKitCatalog(catalog) {
+  safeSet(STORAGE_KEYS.KIT_CATALOG, catalog);
+  return catalog;
+}
+
+export function updateInventoryCatalogAndStock(updatedCatalog, updatedInventory) {
+  if (updatedCatalog) {
+    saveKitCatalog(updatedCatalog);
+  }
+  if (updatedInventory) {
+    saveInventory(updatedInventory);
+  }
+
+  addAuditLog({
+    action: 'INVENTORY_DETAILS_UPDATED',
+    studentId: null,
+    studentName: null,
+    division: 'all',
+    details: 'Super Admin updated inventory item details and stock levels.'
+  });
+
+  return {
+    catalog: getKitCatalog(),
+    inventory: getInventory()
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Audit Log Methods
 // ---------------------------------------------------------------------------
@@ -381,7 +458,7 @@ export function getAuditLogs() {
 export function addAuditLog(entry) {
   const logs = getAuditLogs();
   const logItem = {
-    id: `log-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    id: `log-${Date.now()}-${secureRandomInt(100, 999)}`,
     timestamp: new Date().toISOString(),
     ...entry
   };
@@ -420,22 +497,257 @@ export function setCurrentUser(user) {
 }
 
 // ---------------------------------------------------------------------------
+// Staff Credentials Methods (PBKDF2-SHA256 hashed; zero plaintext storage)
+// ---------------------------------------------------------------------------
+
+const DEFAULT_STAFF_DIRECTORY = [
+  {
+    id: 'local-superadmin',
+    name: 'Super Admin',
+    email: 'superadmin@local.dev',
+    role: 'superadmin',
+    roleLabel: 'Super Administrator',
+    department: 'Central Institutional Stores'
+  },
+  {
+    id: 'local-admin',
+    name: 'Kit Desk Officer',
+    email: 'desk.admin@local.dev',
+    role: 'admin',
+    roleLabel: 'Distribution Admin',
+    department: 'Material Issue & Uniform Desk'
+  },
+  {
+    id: 'usr-admin-vani',
+    name: 'Vani Sridhar',
+    email: 'vani.sridhar@transcendgroup.org',
+    role: 'admin',
+    roleLabel: 'Distribution Admin',
+    department: 'Material Issue & Uniform Desk'
+  },
+  {
+    id: 'usr-admin-reshma',
+    name: 'Reshma Santhosh',
+    email: 'reshma.santhosh@transcendgroup.org',
+    role: 'admin',
+    roleLabel: 'Distribution Admin',
+    department: 'Divisional Stores'
+  }
+];
+
+function stripSecretFields(record) {
+  if (!record) return null;
+  const { password, passwordHash, passwordSalt, ...publicRecord } = record;
+  return publicRecord;
+}
+
+function removeLegacyPlaintextStorage() {
+  try {
+    if (localStorage.getItem('overall360_kit_staff_credentials_v1')) {
+      localStorage.removeItem('overall360_kit_staff_credentials_v1');
+    }
+  } catch (e) {}
+}
+
+export function getAllStaffCredentials() {
+  removeLegacyPlaintextStorage();
+  return safeGet(STORAGE_KEYS.STAFF_CREDENTIALS, {});
+}
+
+export function getStaffList() {
+  const savedMap = getAllStaffCredentials();
+  return DEFAULT_STAFF_DIRECTORY.map(base => {
+    const saved = savedMap[base.id];
+    const merged = saved
+      ? {
+          ...base,
+          ...saved,
+          defaultName: saved.defaultName || base.name,
+          defaultEmail: saved.defaultEmail || base.email
+        }
+      : {
+          ...base,
+          defaultName: base.name,
+          defaultEmail: base.email,
+          updatedAt: null
+        };
+    return stripSecretFields(merged);
+  });
+}
+
+export function getStaffCredentialForUser(user) {
+  if (!user?.id) return null;
+  const all = getAllStaffCredentials();
+  const base = DEFAULT_STAFF_DIRECTORY.find(s => s.id === user.id);
+  const saved = all[user.id];
+  const merged = saved
+    ? {
+        ...(base || {}),
+        ...saved,
+        defaultName: saved.defaultName || base?.name || user.name,
+        defaultEmail: saved.defaultEmail || base?.email || user.email
+      }
+    : {
+        id: user.id,
+        name: base?.name || user.name,
+        email: base?.email || user.email,
+        role: base?.role || user.role || 'admin',
+        roleLabel: base?.roleLabel || user.roleLabel || 'Staff',
+        department: base?.department || user.department || 'Stores',
+        defaultName: base?.name || user.name,
+        defaultEmail: base?.email || user.email,
+        updatedAt: null
+      };
+  return stripSecretFields(merged);
+}
+
+function assertStaffCredentialAuthorization(actorUser, targetUser) {
+  if (!actorUser || actorUser.role === 'student') {
+    throw new Error('Unauthorized: only staff members can manage credentials.');
+  }
+  const targetBase = DEFAULT_STAFF_DIRECTORY.find(s => s.id === targetUser?.id);
+  const targetRole = targetBase?.role || targetUser?.role;
+  if (actorUser.role !== 'superadmin') {
+    if (actorUser.id !== targetUser?.id || targetRole === 'superadmin') {
+      throw new Error('Forbidden: Distribution Admin can only update their own credentials.');
+    }
+  }
+}
+
+export async function updateStaffCredentials(user, { name, email, currentPassword, newPassword }, actorUser = user) {
+  if (!user?.id) {
+    throw new Error('Invalid staff account.');
+  }
+  assertStaffCredentialAuthorization(actorUser, user);
+
+  const all = getAllStaffCredentials();
+  const base = DEFAULT_STAFF_DIRECTORY.find(s => s.id === user.id);
+  const saved = all[user.id];
+  const storedSalt = saved?.passwordSalt || DEMO_BOOTSTRAP_SALT;
+  const storedHash = saved?.passwordHash || DEMO_BOOTSTRAP_HASH;
+
+  let nextSalt = storedSalt;
+  let nextHash = storedHash;
+
+  if (newPassword) {
+    if (!currentPassword) {
+      throw new Error('Current password is required to set a new password.');
+    }
+    const isValid = await verifyPassword(currentPassword, storedSalt, storedHash);
+    if (!isValid) {
+      throw new Error('Current password is incorrect.');
+    }
+    const strengthErr = validatePasswordStrength(newPassword);
+    if (strengthErr) {
+      throw new Error(strengthErr);
+    }
+    const derived = await hashPassword(newPassword);
+    nextSalt = derived.passwordSalt;
+    nextHash = derived.passwordHash;
+  }
+
+  const trimmedName = sanitizeText(name, 100);
+  const trimmedEmail = sanitizeText(email, 120);
+
+  if (!trimmedName) {
+    throw new Error('Display name cannot be empty.');
+  }
+  if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+    throw new Error('Please enter a valid email address.');
+  }
+
+  const updated = {
+    ...(base || {}),
+    ...(saved || {}),
+    id: user.id,
+    name: trimmedName,
+    email: trimmedEmail,
+    passwordSalt: nextSalt,
+    passwordHash: nextHash,
+    defaultName: saved?.defaultName || base?.name || user.name,
+    defaultEmail: saved?.defaultEmail || base?.email || user.email,
+    updatedAt: new Date().toISOString()
+  };
+  delete updated.password;
+
+  all[user.id] = updated;
+  safeSet(STORAGE_KEYS.STAFF_CREDENTIALS, all);
+
+  addAuditLog({
+    action: 'STAFF_CREDENTIALS_UPDATED',
+    studentId: null,
+    studentName: updated.name,
+    division: 'all',
+    details: `Staff credentials updated for ${updated.name} (${maskEmail(updated.email)})${newPassword ? ' including password change' : ''}`
+  });
+
+  return stripSecretFields(updated);
+}
+
+export async function resetStaffCredentials(user, actorUser = user) {
+  if (!user?.id) {
+    throw new Error('Invalid staff account.');
+  }
+  assertStaffCredentialAuthorization(actorUser, user);
+
+  const all = getAllStaffCredentials();
+  const base = DEFAULT_STAFF_DIRECTORY.find(s => s.id === user.id);
+  const existing = all[user.id];
+  const defaultName = base?.name || existing?.defaultName || user.defaultName || user.name;
+  const defaultEmail = base?.email || existing?.defaultEmail || user.defaultEmail || user.email;
+
+  const resetRecord = {
+    ...(base || {}),
+    ...(existing || {}),
+    id: user.id,
+    name: defaultName,
+    email: defaultEmail,
+    passwordSalt: DEMO_BOOTSTRAP_SALT,
+    passwordHash: DEMO_BOOTSTRAP_HASH,
+    defaultName,
+    defaultEmail,
+    updatedAt: new Date().toISOString()
+  };
+  delete resetRecord.password;
+
+  all[user.id] = resetRecord;
+  safeSet(STORAGE_KEYS.STAFF_CREDENTIALS, all);
+
+  addAuditLog({
+    action: 'STAFF_CREDENTIALS_RESET',
+    studentId: null,
+    studentName: resetRecord.name,
+    division: 'all',
+    details: `Staff credentials reset to default for ${resetRecord.name} (${maskEmail(resetRecord.email)})`
+  });
+
+  return stripSecretFields(resetRecord);
+}
+
+// ---------------------------------------------------------------------------
 // Reset System State to Factory Defaults
 // ---------------------------------------------------------------------------
 
 export function resetToDefaults() {
   localStorage.removeItem(STORAGE_KEYS.STUDENTS);
   localStorage.removeItem(STORAGE_KEYS.INVENTORY);
+  localStorage.removeItem(STORAGE_KEYS.KIT_CATALOG);
   localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
   localStorage.removeItem(STORAGE_KEYS.AUDIT_LOGS);
   localStorage.removeItem(STORAGE_KEYS.CUSTOM_USERS);
+  localStorage.removeItem(STORAGE_KEYS.STAFF_CREDENTIALS);
+  localStorage.removeItem('overall360_kit_staff_credentials_v1');
 
-  safeSet(STORAGE_KEYS.STUDENTS, INITIAL_STUDENTS);
+  const initialCatalog = JSON.parse(JSON.stringify(KIT_ITEMS_CATALOG));
+  const normalizedStudents = INITIAL_STUDENTS.map(normalizeStudent);
+  safeSet(STORAGE_KEYS.STUDENTS, normalizedStudents);
   safeSet(STORAGE_KEYS.INVENTORY, INITIAL_INVENTORY);
+  safeSet(STORAGE_KEYS.KIT_CATALOG, initialCatalog);
   safeSet(STORAGE_KEYS.CURRENT_USER, INITIAL_USERS[0]);
   return {
-    students: INITIAL_STUDENTS,
+    students: normalizedStudents,
     inventory: INITIAL_INVENTORY,
+    catalog: initialCatalog,
     user: INITIAL_USERS[0]
   };
 }

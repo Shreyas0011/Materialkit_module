@@ -14,7 +14,7 @@ export const INITIAL_USERS = [
     badgeClass: 'badge-purple',
     avatar: 'PK',
     canManageInventory: true,
-    canIssueKits: true,
+    canIssueKits: false,
     canManageUsers: true
   },
   {

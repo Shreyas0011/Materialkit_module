@@ -1,7 +1,7 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { 
   Printer, 
-  QrCode, 
+  ShieldCheck, 
   MapPin, 
   Calendar, 
   CheckCircle2, 
@@ -12,13 +12,23 @@ import {
   getKitItemsForDivision, 
   calculateStudentKitProgress 
 } from '../data/kitConfig';
+import PassOtpCard from './PassOtpCard';
 
-export default function DigitalPassModal({ student, isOpen, onClose }) {
+export default function DigitalPassModal({ student, isOpen, onClose, catalog }) {
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen || !student) return null;
 
   const division = student.division;
   const divisionMeta = DIVISION_META[division] || DIVISION_META.college;
-  const kitItems = getKitItemsForDivision(division);
+  const kitItems = catalog?.[division] || getKitItemsForDivision(division);
   const progress = calculateStudentKitProgress(student);
 
   const handlePrint = () => {
@@ -27,11 +37,11 @@ export default function DigitalPassModal({ student, isOpen, onClose }) {
 
   return (
     <div className="modal-overlay active" onClick={onClose}>
-      <div className="modal-container" onClick={e => e.stopPropagation()}>
+      <div className="modal-container" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
         {/* Header */}
         <div className="modal-header">
           <h3 className="modal-title">
-            <QrCode size={18} />
+            <ShieldCheck size={18} />
             <span>Student Digital Kit Pass</span>
           </h3>
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
@@ -94,13 +104,8 @@ export default function DigitalPassModal({ student, isOpen, onClose }) {
               </div>
             </div>
 
-            {/* Compact QR + Voucher Token */}
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', flexShrink: 0 }}>
-              <QrCode size={40} className="text-slate-800" />
-              <div style={{ fontSize: '11px', fontWeight: 700, fontFamily: 'var(--font-mono)', color: 'var(--primary)', marginTop: '4px' }}>
-                {student.voucherCode}
-              </div>
-            </div>
+            {/* OTP Authentication Token */}
+            <PassOtpCard studentId={student.studentId} voucherCode={student.voucherCode} />
           </div>
 
           {/* Grouped Location & Hours */}

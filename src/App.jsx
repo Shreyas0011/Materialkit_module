@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { 
   Package, 
   ShieldCheck, 
@@ -14,7 +14,6 @@ import {
   CheckCircle2, 
   Clock, 
   AlertCircle, 
-  QrCode, 
   Eye, 
   Edit3, 
   Trash2, 
@@ -26,12 +25,14 @@ import {
   Menu,
   Sparkles,
   MapPin,
-  Calendar
+  Calendar,
+  KeyRound
 } from 'lucide-react';
 
 import { 
   getStudents, 
   getInventory, 
+  getKitCatalog,
   getAuditLogs, 
   issueStudentItems, 
   resetStudentKit, 
@@ -39,6 +40,11 @@ import {
   updateStudent, 
   deleteStudent, 
   adjustInventoryItem, 
+  updateInventoryCatalogAndStock,
+  getStaffList,
+  getStaffCredentialForUser,
+  updateStaffCredentials,
+  resetStaffCredentials,
   resetToDefaults 
 } from './services/storageService';
 
@@ -49,23 +55,31 @@ import {
   calculateStudentKitProgress 
 } from './data/kitConfig';
 
+import {
+  sanitizeCsvCell,
+  validateStoredSession
+} from './services/securityService';
+
 import LoginPage from './pages/LoginPage';
 import IssueKitModal from './components/IssueKitModal';
 import StudentDetailModal from './components/StudentDetailModal';
 import DigitalPassModal from './components/DigitalPassModal';
 import AddEditStudentModal from './components/AddEditStudentModal';
 import InventoryModal from './components/InventoryModal';
+import PassOtpCard from './components/PassOtpCard';
+import StaffCredentialsPanel from './components/StaffCredentialsPanel';
 
 import './App.css';
 
 const AUTH_STORAGE_KEY = 'overall360_kit_auth_session_v1';
 
 export default function App() {
-  // Auth Session State
+  // Auth Session State (stored in sessionStorage so shared kiosk tabs clear on close)
   const [currentUser, setCurrentUser] = useState(() => {
     try {
-      const stored = localStorage.getItem(AUTH_STORAGE_KEY);
-      return stored ? JSON.parse(stored) : null;
+      localStorage.removeItem(AUTH_STORAGE_KEY);
+      const stored = sessionStorage.getItem(AUTH_STORAGE_KEY);
+      return stored ? validateStoredSession(JSON.parse(stored)) : null;
     } catch (e) {
       return null;
     }
@@ -74,10 +88,22 @@ export default function App() {
   // Global Data State
   const [students, setStudents] = useState(() => getStudents());
   const [inventory, setInventory] = useState(() => getInventory());
+  const [kitCatalog, setKitCatalog] = useState(() => getKitCatalog());
+  const [staffList, setStaffList] = useState(() => getStaffList());
   const [auditLogs, setAuditLogs] = useState(() => getAuditLogs());
 
   // UI Navigation State
-  const [activeNav, setActiveNav] = useState('cohort'); // 'cohort' | 'desk' | 'inventory' | 'audit' | 'pass'
+  const [activeNav, setActiveNav] = useState(() => {
+    try {
+      const stored = sessionStorage.getItem(AUTH_STORAGE_KEY);
+      const parsed = stored ? validateStoredSession(JSON.parse(stored)) : null;
+      if (parsed?.role === 'student') return 'pass';
+      if (parsed?.role === 'admin') return 'desk';
+      return 'cohort';
+    } catch (e) {
+      return 'cohort';
+    }
+  }); // 'cohort' | 'desk' | 'inventory' | 'audit' | 'pass' | 'credentials'
   const [selectedDivisionTab, setSelectedDivisionTab] = useState('all'); // 'all' | 'school' | 'college' | 'degree'
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState(null);
@@ -97,55 +123,93 @@ export default function App() {
   const [isAddEditOpen, setIsAddEditOpen] = useState(false);
   const [studentToEdit, setStudentToEdit] = useState(null);
   const [isInventoryOpen, setIsInventoryOpen] = useState(false);
+  const [inventoryModalTab, setInventoryModalTab] = useState('school');
 
-  // Toast Helper
+  // Toast Helper (clears previous timer so rapid toasts never cut each other short)
+  const toastTimerRef = useRef(null);
   const showToast = (message, type = 'success') => {
-    setToastMessage({ message, type });
-    setTimeout(() => setToastMessage(null), 3500);
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
+    setToastMessage({ message, type, id: Date.now() });
+    toastTimerRef.current = setTimeout(() => {
+      setToastMessage(null);
+      toastTimerRef.current = null;
+    }, 3500);
   };
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   // Login Handler
   const handleLoginSuccess = (user) => {
-    setCurrentUser(user);
+    const validatedUser = validateStoredSession(user);
+    if (!validatedUser) {
+      showToast('Invalid user session payload.', 'error');
+      return;
+    }
+    setCurrentUser(validatedUser);
     try {
-      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(user));
+      sessionStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(validatedUser));
     } catch (e) {}
     
-    if (user.role === 'student') {
+    if (validatedUser.role === 'student') {
       setActiveNav('pass');
-    } else if (user.role === 'admin') {
+    } else if (validatedUser.role === 'admin') {
       setActiveNav('desk');
     } else {
       setActiveNav('cohort');
     }
-    showToast(`Signed in as ${user.name} (${user.role.toUpperCase()})`, 'success');
+    showToast(`Signed in as ${validatedUser.name} (${validatedUser.role.toUpperCase()})`, 'success');
   };
 
   // Logout Handler
   const handleLogout = () => {
     setCurrentUser(null);
     try {
+      sessionStorage.removeItem(AUTH_STORAGE_KEY);
       localStorage.removeItem(AUTH_STORAGE_KEY);
     } catch (e) {}
     showToast('Signed out successfully.', 'info');
   };
 
-  // Kit Issuance
+  // Kit Issuance (restricted: superadmin can only view, not dispense)
   const handleIssueKit = (studentId, itemIds, options) => {
+    if (currentUser?.role === 'superadmin') {
+      showToast('Super Admin has view-only access and cannot dispense items.', 'error');
+      return;
+    }
     try {
       const res = issueStudentItems(studentId, itemIds, options);
-      setStudents(getStudents());
+      const refreshedStudents = getStudents();
+      setStudents(refreshedStudents);
       setInventory(getInventory());
       setAuditLogs(getAuditLogs());
-      showToast(`Dispensed ${itemIds.length} item(s) to ${res.student.name}`, 'success');
+      if (activeDetailStudent?.id === studentId) {
+        setActiveDetailStudent(refreshedStudents.find(s => s.id === studentId) || null);
+      }
+      const count = res.newlyIssuedItems?.length || 0;
+      showToast(
+        count > 0
+          ? `Dispensed ${count} item${count === 1 ? '' : 's'} to ${res.student.name}`
+          : `Updated kit details for ${res.student.name}`,
+        'success'
+      );
     } catch (err) {
       console.error(err);
       showToast(err.message || 'Error issuing items', 'error');
     }
   };
 
-  // Kit Reset
+  // Kit Reset (restricted: superadmin can only view, not dispense/reset)
   const handleResetKit = (studentId, staffName) => {
+    if (currentUser?.role === 'superadmin') {
+      showToast('Super Admin has view-only access and cannot modify dispensing.', 'error');
+      return;
+    }
     try {
       const updated = resetStudentKit(studentId, staffName);
       setStudents(getStudents());
@@ -158,8 +222,12 @@ export default function App() {
     }
   };
 
-  // Add / Edit Student
+  // Add / Edit Student (Super Admin only)
   const handleSaveStudent = (data, studentId) => {
+    if (currentUser?.role !== 'superadmin') {
+      showToast('Forbidden: only Super Admin can enroll or edit students.', 'error');
+      return;
+    }
     try {
       if (studentId) {
         const updated = updateStudent(studentId, data);
@@ -176,22 +244,85 @@ export default function App() {
     }
   };
 
-  // Delete Student
+  // Delete Student (Super Admin only)
   const handleDeleteStudent = (student) => {
+    if (currentUser?.role !== 'superadmin') {
+      showToast('Forbidden: only Super Admin can delete student records.', 'error');
+      return;
+    }
     if (window.confirm(`Delete record for ${student.name} (${student.studentId})?`)) {
       deleteStudent(student.id);
       setStudents(getStudents());
       setAuditLogs(getAuditLogs());
+      if (activeDetailStudent?.id === student.id) setActiveDetailStudent(null);
+      if (activeIssueStudent?.id === student.id) setActiveIssueStudent(null);
+      if (activePassStudent?.id === student.id) setActivePassStudent(null);
       showToast(`Student ${student.name} deleted.`, 'info');
     }
   };
 
-  // Inventory Stock Adjustment
+  // Inventory Stock Adjustment (Staff only)
   const handleUpdateStock = (division, itemId, totalStock, reserved) => {
+    if (!currentUser || currentUser.role === 'student') {
+      showToast('Forbidden: staff access required.', 'error');
+      return;
+    }
     adjustInventoryItem(division, itemId, totalStock, reserved);
     setInventory(getInventory());
     setAuditLogs(getAuditLogs());
     showToast(`Stock updated for ${division.toUpperCase()} - ${itemId}`, 'success');
+  };
+
+  // Super Admin Inventory Details & Stock Update
+  const handleSaveInventoryDetails = (updatedCatalog, updatedInventory) => {
+    if (currentUser?.role !== 'superadmin') {
+      showToast('Forbidden: only Super Admin can modify inventory item details.', 'error');
+      return;
+    }
+    const res = updateInventoryCatalogAndStock(updatedCatalog, updatedInventory);
+    setKitCatalog(res.catalog);
+    setInventory(res.inventory);
+    setAuditLogs(getAuditLogs());
+    showToast('Inventory details and stock levels updated.', 'success');
+  };
+
+  // Staff Credentials Change & Reset (PBKDF2-SHA256 + least-privilege RBAC)
+  const handleUpdateStaffCredentials = async (targetStaff, payload) => {
+    const updated = await updateStaffCredentials(targetStaff, payload, currentUser);
+    setStaffList(getStaffList());
+    if (targetStaff?.id === currentUser?.id) {
+      const nextUser = {
+        ...currentUser,
+        name: updated.name,
+        email: updated.email
+      };
+      setCurrentUser(nextUser);
+      try {
+        sessionStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(nextUser));
+      } catch (e) {}
+    }
+    setAuditLogs(getAuditLogs());
+    showToast(`Credentials updated for ${updated.name}.`, 'success');
+    return updated;
+  };
+
+  const handleResetStaffCredentials = async (targetStaff) => {
+    const resetRec = await resetStaffCredentials(targetStaff, currentUser);
+    setStaffList(getStaffList());
+    if (targetStaff?.id === currentUser?.id) {
+      const nextUser = {
+        ...currentUser,
+        name: resetRec.name,
+        email: resetRec.email
+      };
+      setCurrentUser(nextUser);
+      try {
+        sessionStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(nextUser));
+      } catch (e) {}
+    }
+    setAuditLogs(getAuditLogs());
+    showToast(`Credentials reset to default for ${resetRec.name}.`, 'info');
+    return resetRec;
   };
 
   // Reset Demo Data
@@ -200,13 +331,41 @@ export default function App() {
       const res = resetToDefaults();
       setStudents(res.students);
       setInventory(res.inventory);
+      setKitCatalog(res.catalog);
+      setStaffList(getStaffList());
       setAuditLogs(getAuditLogs());
+      setSearchTerm('');
+      setStatusFilter('all');
+      setSelectedDivisionTab('all');
+      setDeskQuery('');
+      setDeskLookupError('');
+      setActiveDetailStudent(null);
+      setActiveIssueStudent(null);
+      setActivePassStudent(null);
+      if (currentUser && currentUser.role !== 'student') {
+        const defaultCred = getStaffCredentialForUser(currentUser);
+        if (defaultCred) {
+          const syncedUser = {
+            ...currentUser,
+            name: defaultCred.name,
+            email: defaultCred.email
+          };
+          setCurrentUser(syncedUser);
+          try {
+            sessionStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(syncedUser));
+          } catch (e) {}
+        }
+      }
       showToast('All demo records reset to default state.', 'info');
     }
   };
 
-  // CSV Export
+  // CSV Export (Staff only; Blob-based with formula-injection neutralization)
   const handleExportCSV = () => {
+    if (!currentUser || currentUser.role === 'student') {
+      showToast('Forbidden: staff access required to export reports.', 'error');
+      return;
+    }
     const headers = [
       'Student ID',
       'Name',
@@ -224,28 +383,31 @@ export default function App() {
     const rows = students.map(s => {
       const prog = calculateStudentKitProgress(s);
       return [
-        `"${s.studentId}"`,
-        `"${s.name}"`,
-        `"${s.division.toUpperCase()}"`,
-        `"${s.grade}"`,
-        `"${s.section}"`,
-        `"${s.rollNumber}"`,
-        `"${s.satsNumber || ''}"`,
-        `"${s.voucherCode}"`,
-        `"${prog.status}"`,
+        sanitizeCsvCell(s.studentId),
+        sanitizeCsvCell(s.name),
+        sanitizeCsvCell(s.division?.toUpperCase()),
+        sanitizeCsvCell(s.grade),
+        sanitizeCsvCell(s.section),
+        sanitizeCsvCell(s.rollNumber),
+        sanitizeCsvCell(s.satsNumber || ''),
+        sanitizeCsvCell(s.voucherCode),
+        sanitizeCsvCell(prog.status),
         prog.collected,
         prog.total
       ];
     });
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
+    const csvText = [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
+    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `material_distribution_report_${new Date().toISOString().slice(0, 10)}.csv`);
+    link.href = url;
+    link.download = `material_distribution_report_${new Date().toISOString().slice(0, 10)}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    showToast(`Exported ${students.length} student records to CSV.`, 'info');
   };
 
   // Fast Desk Lookup
@@ -256,17 +418,18 @@ export default function App() {
     if (!query) return;
 
     const matched = students.find(s => 
-      s.voucherCode?.toLowerCase() === query ||
-      s.studentId?.toLowerCase() === query ||
-      s.satsNumber?.toLowerCase() === query ||
-      s.name?.toLowerCase().includes(query)
+      s.studentId?.toLowerCase() === query
     );
 
     if (matched) {
-      setActiveIssueStudent(matched);
+      if (currentUser?.role === 'superadmin') {
+        setActiveDetailStudent(matched);
+      } else {
+        setActiveIssueStudent(matched);
+      }
       setDeskQuery('');
     } else {
-      setDeskLookupError(`No student record matched "${deskQuery}". Check Student ID or Voucher Code.`);
+      setDeskLookupError(`No student record matched "${deskQuery}". Check the Student ID.`);
     }
   };
 
@@ -337,7 +500,7 @@ export default function App() {
     <div className="dashboard-layout">
       {/* Toast Notification Container */}
       {toastMessage && (
-        <div className="toast-container">
+        <div className="toast-container" key={toastMessage.id || toastMessage.message}>
           <div className={`portal-toast toast-${toastMessage.type}`}>
             <span>{toastMessage.message}</span>
           </div>
@@ -428,26 +591,40 @@ export default function App() {
             </>
           )}
 
-          <button 
-            className={`nav-item ${activeNav === 'pass' ? 'active' : ''}`}
-            onClick={() => { setActiveNav('pass'); setMobileMenuOpen(false); }}
-          >
-            <div className="nav-item-left">
-              <QrCode size={17} />
-              <span>{currentUser?.role === 'student' ? 'My Digital Pass' : 'Student Pass Preview'}</span>
-            </div>
-          </button>
-
-          {currentUser?.role !== 'student' && (
+          {currentUser?.role === 'student' && (
             <button 
-              className={`nav-item ${activeNav === 'audit' ? 'active' : ''}`}
-              onClick={() => { setActiveNav('audit'); setMobileMenuOpen(false); }}
+              className={`nav-item ${activeNav === 'pass' ? 'active' : ''}`}
+              onClick={() => { setActiveNav('pass'); setMobileMenuOpen(false); }}
             >
               <div className="nav-item-left">
-                <History size={17} />
-                <span>Audit History</span>
+                <ShieldCheck size={17} />
+                <span>My Digital Pass</span>
               </div>
             </button>
+          )}
+
+          {currentUser?.role !== 'student' && (
+            <>
+              <button 
+                className={`nav-item ${activeNav === 'audit' ? 'active' : ''}`}
+                onClick={() => { setActiveNav('audit'); setMobileMenuOpen(false); }}
+              >
+                <div className="nav-item-left">
+                  <History size={17} />
+                  <span>Audit History</span>
+                </div>
+              </button>
+
+              <button 
+                className={`nav-item ${activeNav === 'credentials' ? 'active' : ''}`}
+                onClick={() => { setActiveNav('credentials'); setMobileMenuOpen(false); }}
+              >
+                <div className="nav-item-left">
+                  <KeyRound size={17} />
+                  <span>Staff Credentials</span>
+                </div>
+              </button>
+            </>
           )}
         </nav>
 
@@ -473,60 +650,53 @@ export default function App() {
         <header className="header-container">
           <div className="header-title-section">
             <h1>
-              {activeNav === 'desk' ? 'Counter Dispensing & Rapid Scanner' :
+              {activeNav === 'desk' ? (currentUser?.role === 'superadmin' ? 'Counter Queue (View Only)' : 'Counter Dispensing Desk') :
                activeNav === 'inventory' ? 'Central Warehouse Inventory' :
                activeNav === 'audit' ? 'Distribution Transaction Logs' :
+               activeNav === 'credentials' ? 'Staff Credentials & Security' :
                activeNav === 'pass' ? 'Student Digital Collection Pass' :
                'Student Kit Distribution & Fulfillment'}
             </h1>
             <p>Overall360 Educational Materials &amp; Uniform Management • Academic Year 2026-2027</p>
           </div>
 
-          <div className="header-actions-row">
-            {currentUser?.role === 'superadmin' && (
-              <button 
-                className="btn-primary" 
-                onClick={() => { setStudentToEdit(null); setIsAddEditOpen(true); }}
-              >
-                <Plus size={15} />
-                <span>Enroll Student</span>
-              </button>
-            )}
+          {activeNav !== 'credentials' && (
+            <div className="header-actions-row">
+              {currentUser?.role === 'superadmin' && (
+                <button 
+                  className="btn-primary" 
+                  onClick={() => { setStudentToEdit(null); setIsAddEditOpen(true); }}
+                >
+                  <Plus size={15} />
+                  <span>Enroll Student</span>
+                </button>
+              )}
 
-            {currentUser?.role !== 'student' && (
-              <button 
-                className="btn-secondary" 
-                onClick={handleExportCSV}
-              >
-                <Download size={15} />
-                <span>Export CSV</span>
-              </button>
-            )}
+              {currentUser?.role !== 'student' && (
+                <button 
+                  className="btn-secondary" 
+                  onClick={handleExportCSV}
+                >
+                  <Download size={15} />
+                  <span>Export CSV</span>
+                </button>
+              )}
 
-            {currentUser?.role !== 'student' && activeNav !== 'desk' && (
-              <button 
-                className="btn-primary"
-                onClick={() => setActiveNav('desk')}
-              >
-                <UserCheck size={15} />
-                <span>Counter Desk</span>
-              </button>
-            )}
-
-            {currentUser?.role === 'student' && (
-              <button 
-                className="btn-secondary" 
-                onClick={() => window.print()}
-              >
-                <Printer size={15} />
-                <span>Print Pass</span>
-              </button>
-            )}
-          </div>
+              {currentUser?.role === 'admin' && activeNav !== 'desk' && (
+                <button 
+                  className="btn-primary"
+                  onClick={() => setActiveNav('desk')}
+                >
+                  <UserCheck size={15} />
+                  <span>Counter Desk</span>
+                </button>
+              )}
+            </div>
+          )}
         </header>
 
-        {/* Minimalist 4-Card Stats Grid (For Staff) or Student Overview Banner (For Students) */}
-        {currentUser?.role === 'student' ? (
+        {/* Minimalist 4-Card Stats Grid (For Staff on data views) or Student Overview Banner (For Students) */}
+        {currentUser?.role === 'student' && currentStudentProfile ? (
           (() => {
             const studentProg = calculateStudentKitProgress(currentStudentProfile);
             const divMeta = DIVISION_META[currentStudentProfile.division] || DIVISION_META.college;
@@ -539,7 +709,7 @@ export default function App() {
                 marginBottom: '20px',
                 boxShadow: 'var(--shadow-sm)'
               }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '14px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '12px' }}>
                   <div>
                     <h2 style={{ fontSize: '18px', fontWeight: 800, color: 'var(--text-primary)', margin: 0 }}>
                       Welcome, {currentStudentProfile.name}
@@ -556,29 +726,19 @@ export default function App() {
                   </div>
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: '12px' }}>
-                  <div style={{ background: 'var(--bg-input)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '10px 14px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', fontWeight: 600, marginBottom: '6px' }}>
-                      <span>Collection: {studentProg.status === 'COLLECTED' ? 'All Items Collected' : `${studentProg.collected} of ${studentProg.total} Items Received`}</span>
-                      <span style={{ color: studentProg.status === 'COLLECTED' ? '#16a34a' : 'var(--primary)', fontWeight: 700 }}>{studentProg.percentage}%</span>
-                    </div>
-                    <div className="table-progress-bar-track" style={{ height: '6px' }}>
-                      <div className={`table-progress-bar-fill ${studentProg.status === 'COLLECTED' ? 'fill-complete' : studentProg.status === 'PARTIAL' ? 'fill-partial' : 'fill-pending'}`} style={{ width: `${studentProg.percentage}%` }}></div>
-                    </div>
+                <div style={{ background: 'var(--bg-input)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '10px 14px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', fontWeight: 600, marginBottom: '6px' }}>
+                    <span>Collection: {studentProg.status === 'COLLECTED' ? 'All Items Collected' : `${studentProg.collected} of ${studentProg.total} Items Received`}</span>
+                    <span style={{ color: studentProg.status === 'COLLECTED' ? '#16a34a' : 'var(--primary)', fontWeight: 700 }}>{studentProg.percentage}%</span>
                   </div>
-
-                  <div style={{ background: 'var(--bg-input)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '10px 14px', display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px' }}>
-                    <MapPin size={15} style={{ color: 'var(--primary)', flexShrink: 0 }} />
-                    <div>
-                      <div style={{ fontWeight: 700, color: 'var(--text-primary)' }}>{divMeta.counter}</div>
-                      <div style={{ color: 'var(--text-muted)', fontSize: '11px' }}>Mon - Sat: 08:30 AM – 04:30 PM</div>
-                    </div>
+                  <div className="table-progress-bar-track" style={{ height: '6px' }}>
+                    <div className={`table-progress-bar-fill ${studentProg.status === 'COLLECTED' ? 'fill-complete' : studentProg.status === 'PARTIAL' ? 'fill-partial' : 'fill-pending'}`} style={{ width: `${studentProg.percentage}%` }}></div>
                   </div>
                 </div>
               </div>
             );
           })()
-        ) : (
+        ) : activeNav !== 'credentials' && activeNav !== 'pass' ? (
           <div className="stats-grid">
             <div className="stat-card">
               <div className="stat-icon primary">
@@ -626,7 +786,7 @@ export default function App() {
               </div>
             </div>
           </div>
-        )}
+        ) : null}
 
         {/* =========================================================================
            ACTIVE VIEW CONTENT
@@ -678,10 +838,28 @@ export default function App() {
                   <input
                     type="text"
                     className="search-input"
-                    placeholder="Search name, ID or voucher..."
+                    placeholder="Search name, ID or grade..."
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
                   />
+                  {searchTerm && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchTerm('')}
+                      style={{
+                        border: 'none',
+                        background: 'none',
+                        color: 'var(--text-muted)',
+                        cursor: 'pointer',
+                        fontSize: '15px',
+                        lineHeight: 1,
+                        padding: '0 2px'
+                      }}
+                      title="Clear search"
+                    >
+                      &times;
+                    </button>
+                  )}
                 </div>
 
                 <select
@@ -703,11 +881,11 @@ export default function App() {
               <table className="directory-table">
                 <thead>
                   <tr>
-                    <th style={{ width: '28%' }}>Student Profile</th>
+                    <th style={{ width: '25%' }}>Student Profile</th>
                     <th style={{ width: '22%' }}>Division &amp; Class</th>
-                    <th style={{ width: '24%' }}>Kit Fulfillment</th>
+                    <th style={{ width: '21%' }}>Kit Fulfillment</th>
                     <th style={{ width: '12%' }}>Status</th>
-                    <th style={{ width: '14%', textAlign: 'right' }}>Actions</th>
+                    <th style={{ width: '20%', textAlign: 'right' }}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -787,19 +965,22 @@ export default function App() {
                           {/* Actions */}
                           <td style={{ textAlign: 'right' }}>
                             <div className="table-action-btns" style={{ justifyContent: 'flex-end' }}>
-                              <button
-                                className={`table-btn ${prog.status === 'COLLECTED' ? 'btn-issue-done' : 'btn-issue'}`}
-                                onClick={() => setActiveIssueStudent(student)}
-                              >
-                                <span>{prog.status === 'COLLECTED' ? 'Fulfilled' : 'Issue Kit'}</span>
-                              </button>
+                              {currentUser?.role !== 'superadmin' && (
+                                <button
+                                  className={`table-btn ${prog.status === 'COLLECTED' ? 'btn-issue-done' : 'btn-issue'}`}
+                                  onClick={() => setActiveIssueStudent(student)}
+                                >
+                                  <span>{prog.status === 'COLLECTED' ? 'Fulfilled' : 'Issue Kit'}</span>
+                                </button>
+                              )}
 
                               <button
                                 className="table-btn"
                                 onClick={() => setActiveDetailStudent(student)}
-                                title="View Record"
+                                title="View Items"
                               >
                                 <Eye size={13} />
+                                {currentUser?.role === 'superadmin' && <span>View Items</span>}
                               </button>
 
                               {currentUser?.role === 'superadmin' && (
@@ -839,10 +1020,16 @@ export default function App() {
               <div>
                 <h2 className="panel-title">
                   <UserCheck size={18} />
-                  <span>Rapid Voucher Scanner &amp; Dispensing Counter</span>
+                  <span>
+                    {currentUser?.role === 'superadmin'
+                      ? 'Student ID Lookup & Pending Queue'
+                      : 'Student ID Lookup & Dispensing Counter'}
+                  </span>
                 </h2>
                 <p style={{ margin: '3px 0 0', fontSize: '12.5px', color: 'var(--text-muted)' }}>
-                  Scan pass voucher or enter Student ID for rapid counter dispensing.
+                  {currentUser?.role === 'superadmin'
+                    ? 'Enter Student ID to view allocated items (view-only access).'
+                    : 'Enter Student ID for counter dispensing.'}
                 </p>
               </div>
             </div>
@@ -850,10 +1037,10 @@ export default function App() {
             {/* Flattened Quick Lookup Bar (No nested card container) */}
             <form onSubmit={handleDeskLookup} style={{ display: 'flex', gap: '8px', marginBottom: '18px' }}>
               <div className="search-input-wrapper" style={{ height: '42px', flex: 1 }}>
-                <QrCode size={16} />
+                <Search size={16} />
                 <input
                   type="text"
-                  placeholder="Scan / Type Voucher Code (e.g. KIT-SCH-4921) or Student ID..."
+                  placeholder="Enter Student ID (e.g. TGIS-2026-081)..."
                   value={deskQuery}
                   onChange={(e) => { setDeskQuery(e.target.value); setDeskLookupError(''); }}
                   className="search-input"
@@ -909,13 +1096,23 @@ export default function App() {
                           </span>
                         </td>
                         <td style={{ textAlign: 'right' }}>
-                          <button
-                            className="btn-primary"
-                            style={{ padding: '5px 12px', fontSize: '12px' }}
-                            onClick={() => setActiveIssueStudent(student)}
-                          >
-                            <span>Dispense Items</span>
-                          </button>
+                          {currentUser?.role === 'superadmin' ? (
+                            <button
+                              className="table-btn"
+                              onClick={() => setActiveDetailStudent(student)}
+                            >
+                              <Eye size={13} />
+                              <span>View Items</span>
+                            </button>
+                          ) : (
+                            <button
+                              className="btn-primary"
+                              style={{ padding: '5px 12px', fontSize: '12px' }}
+                              onClick={() => setActiveIssueStudent(student)}
+                            >
+                              <span>Dispense Items</span>
+                            </button>
+                          )}
                         </td>
                       </tr>
                     );
@@ -934,8 +1131,21 @@ export default function App() {
                 <Boxes size={18} />
                 <span>Central Warehouse Buffer Inventory</span>
               </h2>
-              <button className="btn-primary" onClick={() => setIsInventoryOpen(true)}>
-                <span>Adjust Stock Levels</span>
+              <button
+                className="btn-primary"
+                onClick={() => {
+                  setInventoryModalTab('school');
+                  setIsInventoryOpen(true);
+                }}
+              >
+                {currentUser?.role === 'superadmin' ? (
+                  <>
+                    <Edit3 size={14} />
+                    <span>Edit Inventory Details</span>
+                  </>
+                ) : (
+                  <span>Adjust Stock Levels</span>
+                )}
               </button>
             </div>
 
@@ -949,11 +1159,14 @@ export default function App() {
                     <th>Units Issued</th>
                     <th>Available Stock</th>
                     <th>Reserved Buffer</th>
+                    {currentUser?.role === 'superadmin' && (
+                      <th style={{ textAlign: 'right' }}>Action</th>
+                    )}
                   </tr>
                 </thead>
                 <tbody>
                   {['school', 'college', 'degree'].map(div => {
-                    const items = KIT_ITEMS_CATALOG[div] || [];
+                    const items = kitCatalog[div] || KIT_ITEMS_CATALOG[div] || [];
                     return items.map(item => {
                       const stockData = inventory?.[div]?.[item.id] || { totalStock: 0, issued: 0, reserved: 0 };
                       const isLow = stockData.totalStock < 50;
@@ -966,7 +1179,10 @@ export default function App() {
                           </td>
                           <td>
                             <strong>{item.name}</strong>
-                            <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{item.description}</div>
+                            <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                              {item.description}
+                              {item.unit ? ` • Unit: ${item.unit}` : ''}
+                            </div>
                           </td>
                           <td>
                             <span style={{ fontSize: '11px', background: '#f1f5f9', padding: '2px 6px', borderRadius: '4px', textTransform: 'uppercase' }}>
@@ -989,6 +1205,21 @@ export default function App() {
                           <td>
                             <span style={{ color: 'var(--text-muted)' }}>{stockData.reserved || 0}</span>
                           </td>
+                          {currentUser?.role === 'superadmin' && (
+                            <td style={{ textAlign: 'right' }}>
+                              <button
+                                className="table-btn"
+                                onClick={() => {
+                                  setInventoryModalTab(div);
+                                  setIsInventoryOpen(true);
+                                }}
+                                title="Edit inventory item details"
+                              >
+                                <Edit3 size={13} />
+                                <span>Edit</span>
+                              </button>
+                            </td>
+                          )}
                         </tr>
                       );
                     });
@@ -1000,11 +1231,11 @@ export default function App() {
         )}
 
         {/* VIEW 4: DIGITAL PASS (STUDENT VIEW) */}
-        {activeNav === 'pass' && (
+        {activeNav === 'pass' && currentUser?.role === 'student' && currentStudentProfile && (
           <div className="dashboard-panel" style={{ maxWidth: '640px', margin: '0 auto' }}>
             <div className="panel-header" style={{ marginBottom: '14px' }}>
               <div>
-                <span style={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--primary)', letterSpacing: '0.04em' }}>
+                <span style={{ display: 'block', fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--primary)', letterSpacing: '0.04em' }}>
                   {DIVISION_META[currentStudentProfile.division]?.institution}
                 </span>
                 <h2 className="panel-title" style={{ marginTop: '2px' }}>Student Material Distribution Pass</h2>
@@ -1015,12 +1246,13 @@ export default function App() {
               </button>
             </div>
 
-            {/* Flat Grouped Profile & QR Voucher (Flattened nested cards) */}
+            {/* Flat Grouped Profile & OTP Auth */}
             <div style={{ 
               display: 'flex', 
               justifyContent: 'space-between', 
               alignItems: 'center', 
               gap: '14px', 
+              flexWrap: 'wrap',
               background: 'var(--bg-input)', 
               padding: '14px', 
               borderRadius: '8px', 
@@ -1048,19 +1280,15 @@ export default function App() {
                   <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px' }}>
                     <span style={{ fontWeight: 700, color: 'var(--primary)' }}>{currentStudentProfile.studentId}</span> • {currentStudentProfile.grade} (Sec {currentStudentProfile.section}) • Roll #{currentStudentProfile.rollNumber}
                   </div>
-                  <div style={{ fontSize: '11.5px', color: 'var(--primary)', fontWeight: 600, marginTop: '2px' }}>
-                    Pickup: {DIVISION_META[currentStudentProfile.division]?.counter}
-                  </div>
                 </div>
               </div>
 
-              {/* Compact QR + Code */}
-              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', flexShrink: 0 }}>
-                <QrCode size={40} className="text-slate-800" />
-                <div style={{ fontSize: '11px', fontWeight: 700, fontFamily: 'var(--font-mono)', color: 'var(--primary)', marginTop: '4px' }}>
-                  {currentStudentProfile.voucherCode}
-                </div>
-              </div>
+              {/* Dynamic OTP Authentication (30s auto-refresh + manual reset) */}
+              <PassOtpCard
+                studentId={currentStudentProfile.studentId}
+                voucherCode={currentStudentProfile.voucherCode}
+                onManualReset={() => showToast('New OTP generated.', 'info')}
+              />
             </div>
 
             {/* Counter Pickup Info Bar */}
@@ -1088,7 +1316,7 @@ export default function App() {
             {/* Unified Flat Items Checklist */}
             <div>
               <div style={{ fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-secondary)', letterSpacing: '0.04em', marginBottom: '8px' }}>
-                Assigned Items ({getKitItemsForDivision(currentStudentProfile.division).length} Items):
+                Assigned Items ({(kitCatalog[currentStudentProfile.division] || getKitItemsForDivision(currentStudentProfile.division)).length} Items):
               </div>
               <div style={{ 
                 border: '1px solid var(--border-color)', 
@@ -1096,7 +1324,7 @@ export default function App() {
                 overflow: 'hidden', 
                 background: '#ffffff' 
               }}>
-                {getKitItemsForDivision(currentStudentProfile.division).map((item, idx, arr) => {
+                {(kitCatalog[currentStudentProfile.division] || getKitItemsForDivision(currentStudentProfile.division)).map((item, idx, arr) => {
                   const collected = currentStudentProfile.collectedItems?.[item.id];
                   const isCollected = collected?.isCollected;
                   const sizeRecorded = collected?.size || currentStudentProfile.preferredSizes?.[item.id];
@@ -1186,15 +1414,25 @@ export default function App() {
             </div>
           </div>
         )}
+        {/* VIEW 6: STAFF CREDENTIALS */}
+        {activeNav === 'credentials' && currentUser?.role !== 'student' && (
+          <StaffCredentialsPanel
+            currentUser={currentUser}
+            staffList={staffList}
+            onUpdateCredentials={handleUpdateStaffCredentials}
+            onResetCredentials={handleResetStaffCredentials}
+          />
+        )}
       </main>
 
       {/* =========================================================================
          MODALS
          ========================================================================= */}
       <IssueKitModal
-        isOpen={Boolean(activeIssueStudent)}
+        isOpen={Boolean(activeIssueStudent) && currentUser?.role !== 'superadmin'}
         student={activeIssueStudent}
         currentUser={currentUser}
+        catalog={kitCatalog}
         onClose={() => setActiveIssueStudent(null)}
         onConfirmIssue={handleIssueKit}
         onResetKit={handleResetKit}
@@ -1203,13 +1441,15 @@ export default function App() {
       <StudentDetailModal
         isOpen={Boolean(activeDetailStudent)}
         student={activeDetailStudent}
+        catalog={kitCatalog}
         onClose={() => setActiveDetailStudent(null)}
-        onOpenIssue={(s) => setActiveIssueStudent(s)}
+        onOpenIssue={currentUser?.role !== 'superadmin' ? (s) => setActiveIssueStudent(s) : undefined}
       />
 
       <DigitalPassModal
         isOpen={Boolean(activePassStudent)}
         student={activePassStudent}
+        catalog={kitCatalog}
         onClose={() => setActivePassStudent(null)}
       />
 
@@ -1223,8 +1463,12 @@ export default function App() {
       <InventoryModal
         isOpen={isInventoryOpen}
         inventory={inventory}
+        catalog={kitCatalog}
+        canEditDetails={currentUser?.role === 'superadmin'}
+        initialTab={inventoryModalTab}
         onClose={() => setIsInventoryOpen(false)}
         onUpdateStock={handleUpdateStock}
+        onSaveInventoryDetails={handleSaveInventoryDetails}
       />
     </div>
   );

@@ -1,10 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { UserPlus, Save } from 'lucide-react';
 import { DIVISION_META, KIT_ITEMS_CATALOG } from '../data/kitConfig';
+import { secureRandomInt } from '../services/securityService';
 
 export default function AddEditStudentModal({ isOpen, onClose, onSave, studentToEdit = null }) {
-  if (!isOpen) return null;
-
   const isEditing = Boolean(studentToEdit);
 
   const [division, setDivision] = useState(studentToEdit?.division || 'school');
@@ -21,14 +20,54 @@ export default function AddEditStudentModal({ isOpen, onClose, onSave, studentTo
   const [preferredSizes, setPreferredSizes] = useState(studentToEdit?.preferredSizes || {});
 
   useEffect(() => {
+    if (!isOpen) return;
+    if (studentToEdit) {
+      setDivision(studentToEdit.division || 'school');
+      setName(studentToEdit.name || '');
+      setStudentId(studentToEdit.studentId || '');
+      setSatsNumber(studentToEdit.satsNumber || '');
+      setGrade(studentToEdit.grade || '');
+      setSection(studentToEdit.section || 'A');
+      setRollNumber(studentToEdit.rollNumber || '01');
+      setEmail(studentToEdit.email || '');
+      setPhone(studentToEdit.phone || '');
+      setGuardianName(studentToEdit.guardianName || '');
+      setGuardianPhone(studentToEdit.guardianPhone || '');
+      setPreferredSizes(studentToEdit.preferredSizes || {});
+    } else {
+      setDivision('school');
+      setName('');
+      setSection('A');
+      setRollNumber('01');
+      setEmail('');
+      setPhone('');
+      setGuardianName('');
+      setGuardianPhone('');
+      setPreferredSizes({});
+    }
+  }, [isOpen, studentToEdit]);
+
+  useEffect(() => {
+    if (!isOpen) return;
     if (!isEditing) {
       const classes = DIVISION_META[division]?.classes || [];
       setGrade(classes[0] || '');
       const prefix = division === 'school' ? 'TGIS' : division === 'degree' ? 'TDC' : 'TPU';
-      setStudentId(`${prefix}-2026-${Math.floor(100 + Math.random() * 900)}`);
-      setSatsNumber(`SATS-2026-${Math.floor(100000 + Math.random() * 900000)}`);
+      setStudentId(`${prefix}-2026-${secureRandomInt(100, 999)}`);
+      setSatsNumber(`SATS-2026-${secureRandomInt(100000, 999999)}`);
     }
-  }, [division, isEditing]);
+  }, [division, isEditing, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
+  if (!isOpen) return null;
 
   const handleSizeChange = (itemId, size) => {
     setPreferredSizes(prev => ({ ...prev, [itemId]: size }));
@@ -61,12 +100,15 @@ export default function AddEditStudentModal({ isOpen, onClose, onSave, studentTo
   };
 
   const divisionClasses = DIVISION_META[division]?.classes || [];
+  const gradeOptions = grade && !divisionClasses.includes(grade)
+    ? [grade, ...divisionClasses]
+    : divisionClasses;
   const divisionItems = KIT_ITEMS_CATALOG[division] || [];
   const itemsWithSizes = divisionItems.filter(item => item.hasSize);
 
   return (
     <div className="modal-overlay active" onClick={onClose}>
-      <div className="modal-container" onClick={e => e.stopPropagation()}>
+      <div className="modal-container" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
         <div className="modal-header">
           <h3 className="modal-title">
             <UserPlus size={20} />
@@ -137,7 +179,7 @@ export default function AddEditStudentModal({ isOpen, onClose, onSave, studentTo
                 className="form-select"
                 required
               >
-                {divisionClasses.map(cls => (
+                {gradeOptions.map(cls => (
                   <option key={cls} value={cls}>{cls}</option>
                 ))}
               </select>

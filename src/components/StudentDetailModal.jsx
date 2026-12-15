@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { 
   Printer, 
   CheckCircle2, 
@@ -16,12 +16,21 @@ import {
   calculateStudentKitProgress 
 } from '../data/kitConfig';
 
-export default function StudentDetailModal({ student, isOpen, onClose, onOpenIssue }) {
+export default function StudentDetailModal({ student, isOpen, onClose, onOpenIssue, catalog }) {
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen || !student) return null;
 
   const division = student.division;
   const divisionMeta = DIVISION_META[division] || DIVISION_META.college;
-  const kitItems = getKitItemsForDivision(division);
+  const kitItems = catalog?.[division] || getKitItemsForDivision(division);
   const progress = calculateStudentKitProgress(student);
 
   const handlePrint = () => {
@@ -30,7 +39,7 @@ export default function StudentDetailModal({ student, isOpen, onClose, onOpenIss
 
   return (
     <div className="modal-overlay active" onClick={onClose}>
-      <div className="modal-container modal-lg" onClick={e => e.stopPropagation()}>
+      <div className="modal-container modal-lg" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
         {/* Modal Header */}
         <div className="modal-header">
           <h3 className="modal-title">
@@ -47,40 +56,40 @@ export default function StudentDetailModal({ student, isOpen, onClose, onOpenIss
         </div>
 
         {/* Unified Flat Student Profile & Contact Header (No nested gray boxes) */}
-        <div style={{ padding: '4px 0 16px', borderBottom: '1px solid var(--border-color)', marginBottom: '16px' }}>
-          <div style={{ display: 'flex', gap: '16px', alignItems: 'center', marginBottom: '14px' }}>
+        <div style={{ padding: '2px 0 12px', borderBottom: '1px solid var(--border-color)', marginBottom: '12px' }}>
+          <div style={{ display: 'flex', gap: '14px', alignItems: 'center', marginBottom: '10px' }}>
             <div style={{ 
-              width: '64px', 
-              height: '64px', 
-              borderRadius: '12px', 
+              width: '50px', 
+              height: '50px', 
+              borderRadius: '10px', 
               background: 'var(--accent-gradient)', 
               display: 'flex', 
               alignItems: 'center', 
               justifyContent: 'center', 
               color: '#fff', 
-              fontSize: '22px', 
+              fontSize: '18px', 
               fontWeight: '800', 
               flexShrink: 0 
             }}>
               {student.name.substring(0, 2).toUpperCase()}
             </div>
             <div style={{ flex: 1 }}>
-              <h3 style={{ margin: 0, fontSize: '20px', fontWeight: '800', color: 'var(--text-primary)' }}>{student.name}</h3>
-              <div style={{ fontSize: '13px', color: 'var(--text-secondary)', marginTop: '2px', display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <h3 style={{ margin: 0, fontSize: '18px', fontWeight: '800', color: 'var(--text-primary)' }}>{student.name}</h3>
+              <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)', marginTop: '2px', display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 <span style={{ fontWeight: 700, color: 'var(--primary)' }}>{student.studentId}</span>
                 <span>•</span>
                 <span>{divisionMeta.shortCode} ({student.grade} - Sec {student.section})</span>
                 <span>•</span>
                 <span>Roll #{student.rollNumber}</span>
               </div>
-              <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>
+              <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>
                 Pass Voucher: <strong style={{ color: 'var(--primary)', fontFamily: 'var(--font-mono)' }}>{student.voucherCode}</strong> • Counter: <strong>{divisionMeta.counter}</strong>
               </div>
             </div>
           </div>
 
           {/* Grouped Contact Details in Clean Definition Row */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '12px', paddingTop: '12px', borderTop: '1px dashed var(--border-color)', fontSize: '12px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px', paddingTop: '10px', borderTop: '1px dashed var(--border-color)', fontSize: '12px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-secondary)' }}>
               <Mail size={13} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{student.email || 'student@campus.edu'}</span>

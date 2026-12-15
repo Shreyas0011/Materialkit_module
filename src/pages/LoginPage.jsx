@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { Package, ShieldCheck, UserCheck, GraduationCap } from 'lucide-react';
+import { getStaffCredentialForUser } from '../services/storageService';
 
 const LOCAL_ROLES = [
   {
@@ -8,7 +9,7 @@ const LOCAL_ROLES = [
     email: 'superadmin@local.dev',
     role: 'superadmin',
     roleLabel: 'Super Administrator',
-    desc: 'Full access: Cohort, Distribution Desk, Inventory, Audit & Student Management',
+    desc: 'View student items, manage inventory details, audit logs & student enrollment',
     icon: ShieldCheck,
   },
   {
@@ -17,7 +18,7 @@ const LOCAL_ROLES = [
     email: 'desk.admin@local.dev',
     role: 'admin',
     roleLabel: 'Distribution Admin',
-    desc: 'Issue material kits, look up vouchers, manage inventory & audit logs',
+    desc: 'Issue material kits, look up vouchers, view inventory & audit logs',
     icon: UserCheck,
   },
   {
@@ -26,7 +27,7 @@ const LOCAL_ROLES = [
     email: 'student@local.dev',
     role: 'student',
     roleLabel: 'Student',
-    desc: 'View digital kit pass, voucher code & issued material checklist',
+    desc: 'View digital kit pass with OTP authentication & issued material checklist',
     icon: GraduationCap,
   },
 ];
@@ -135,7 +136,21 @@ export default function LoginPage({ onLoginSuccess }) {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => onLoginSuccess?.(item)}
+                onClick={() => {
+                  const { icon, ...userPayload } = item;
+                  if (item.role !== 'student') {
+                    const savedCreds = getStaffCredentialForUser(item);
+                    onLoginSuccess?.({
+                      ...userPayload,
+                      name: savedCreds?.name || item.name,
+                      email: savedCreds?.email || item.email,
+                      defaultName: item.name,
+                      defaultEmail: item.email,
+                    });
+                  } else {
+                    onLoginSuccess?.(userPayload);
+                  }
+                }}
                 style={{
                   display: 'flex',
                   alignItems: 'flex-start',

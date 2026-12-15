@@ -1,22 +1,63 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Boxes, Save, CheckCircle2 } from 'lucide-react';
-import { DIVISION_META, KIT_ITEMS_CATALOG } from '../data/kitConfig';
+import { KIT_ITEMS_CATALOG } from '../data/kitConfig';
 
-export default function InventoryModal({ isOpen, onClose, inventory, onUpdateStock }) {
-  if (!isOpen) return null;
-
-  const [activeTab, setActiveTab] = useState('school');
-  const [localStock, setLocalStock] = useState(() => {
-    return JSON.parse(JSON.stringify(inventory || {}));
-  });
+export default function InventoryModal({
+  isOpen,
+  onClose,
+  inventory,
+  catalog,
+  canEditDetails = false,
+  initialTab = 'school',
+  onUpdateStock,
+  onSaveInventoryDetails
+}) {
+  const [activeTab, setActiveTab] = useState(initialTab || 'school');
+  const [localStock, setLocalStock] = useState(() => JSON.parse(JSON.stringify(inventory || {})));
+  const [localCatalog, setLocalCatalog] = useState(() =>
+    JSON.parse(JSON.stringify(catalog || KIT_ITEMS_CATALOG))
+  );
   const [saveSuccess, setSaveSuccess] = useState(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      setActiveTab(initialTab || 'school');
+      setLocalStock(JSON.parse(JSON.stringify(inventory || {})));
+      setLocalCatalog(JSON.parse(JSON.stringify(catalog || KIT_ITEMS_CATALOG)));
+      setSaveSuccess(false);
+    }
+  }, [isOpen, inventory, catalog, initialTab]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
+  if (!isOpen) return null;
 
   const handleStockChange = (division, itemId, field, value) => {
     setLocalStock(prev => {
       const next = { ...prev };
-      if (!next[division]) next[division] = {};
-      if (!next[division][itemId]) next[division][itemId] = { totalStock: 0, issued: 0, reserved: 0 };
-      next[division][itemId][field] = Math.max(0, parseInt(value, 10) || 0);
+      next[division] = { ...(next[division] || {}) };
+      next[division][itemId] = {
+        ...(next[division][itemId] || { totalStock: 0, issued: 0, reserved: 0 }),
+        [field]: Math.max(0, parseInt(value, 10) || 0)
+      };
+      return next;
+    });
+    setSaveSuccess(false);
+  };
+
+  const handleDetailChange = (division, itemId, field, value) => {
+    setLocalCatalog(prev => {
+      const next = { ...prev };
+      next[division] = (next[division] || []).map(item =>
+        item.id === itemId ? { ...item, [field]: value } : item
+      );
       return next;
     });
     setSaveSuccess(false);
@@ -24,29 +65,54 @@ export default function InventoryModal({ isOpen, onClose, inventory, onUpdateSto
 
   const handleSave = (e) => {
     e.preventDefault();
-    Object.keys(localStock).forEach(div => {
-      Object.keys(localStock[div]).forEach(itemId => {
-        const item = localStock[div][itemId];
-        onUpdateStock(div, itemId, item.totalStock, item.reserved);
+
+    if (canEditDetails && onSaveInventoryDetails) {
+      onSaveInventoryDetails(localCatalog, localStock);
+    } else if (onUpdateStock) {
+      const changedEntries = [];
+      Object.keys(localStock).forEach(div => {
+        Object.keys(localStock[div]).forEach(itemId => {
+          const nextItem = localStock[div][itemId];
+          const prevItem = inventory?.[div]?.[itemId] || { totalStock: 0, reserved: 0 };
+          if (
+            Number(nextItem.totalStock) !== Number(prevItem.totalStock) ||
+            Number(nextItem.reserved) !== Number(prevItem.reserved)
+          ) {
+            changedEntries.push({ div, itemId, totalStock: nextItem.totalStock, reserved: nextItem.reserved });
+          }
+        });
       });
-    });
+
+      changedEntries.forEach(({ div, itemId, totalStock, reserved }) => {
+        onUpdateStock(div, itemId, totalStock, reserved);
+      });
+    }
 
     setSaveSuccess(true);
     setTimeout(() => {
       setSaveSuccess(false);
       onClose();
-    }, 400);
+    }, 350);
   };
 
-  const currentItems = KIT_ITEMS_CATALOG[activeTab] || [];
+  const currentItems = localCatalog[activeTab] || [];
 
   return (
     <div className="modal-overlay active" onClick={onClose}>
-      <div className="modal-container modal-lg" onClick={e => e.stopPropagation()}>
+      <div
+        className={`modal-container ${canEditDetails ? 'modal-xl' : 'modal-lg'}`}
+        role="dialog"
+        aria-modal="true"
+        onClick={e => e.stopPropagation()}
+      >
         <div className="modal-header">
           <h3 className="modal-title">
             <Boxes size={20} />
-            <span>Central Warehouse Inventory &amp; Stock Levels</span>
+            <span>
+              {canEditDetails
+                ? 'Manage Central Inventory & Item Details'
+                : 'Central Warehouse Inventory & Stock Levels'}
+            </span>
           </h3>
           <button className="modal-close" onClick={onClose}>&times;</button>
         </div>
@@ -60,7 +126,7 @@ export default function InventoryModal({ isOpen, onClose, inventory, onUpdateSto
               style={{ flex: 1, justifyContent: 'center', padding: '8px 12px' }}
               onClick={() => setActiveTab('school')}
             >
-              School (5 Items)
+              School ({(localCatalog.school || []).length} Items)
             </button>
             <button
               type="button"
@@ -68,7 +134,7 @@ export default function InventoryModal({ isOpen, onClose, inventory, onUpdateSto
               style={{ flex: 1, justifyContent: 'center', padding: '8px 12px' }}
               onClick={() => setActiveTab('college')}
             >
-              PU College (3 Items)
+              PU College ({(localCatalog.college || []).length} Items)
             </button>
             <button
               type="button"
@@ -76,19 +142,20 @@ export default function InventoryModal({ isOpen, onClose, inventory, onUpdateSto
               style={{ flex: 1, justifyContent: 'center', padding: '8px 12px' }}
               onClick={() => setActiveTab('degree')}
             >
-              Degree (2 Items)
+              Degree ({(localCatalog.degree || []).length} Items)
             </button>
           </div>
 
-          {/* Stock Table */}
+          {/* Stock & Details Table */}
           <div className="directory-table-wrapper" style={{ marginBottom: '16px' }}>
             <table className="directory-table">
               <thead>
                 <tr>
-                  <th style={{ width: '45%' }}>Material Item</th>
-                  <th style={{ width: '15%' }}>Issued</th>
-                  <th style={{ width: '20%' }}>Available Stock</th>
-                  <th style={{ width: '20%' }}>Reserved Buffer</th>
+                  <th style={{ width: canEditDetails ? '38%' : '45%' }}>Material Item</th>
+                  {canEditDetails && <th style={{ width: '20%' }}>Category &amp; Unit</th>}
+                  <th style={{ width: '10%' }}>Issued</th>
+                  <th style={{ width: '16%' }}>Available</th>
+                  <th style={{ width: '16%' }}>Reserved</th>
                 </tr>
               </thead>
               <tbody>
@@ -99,9 +166,55 @@ export default function InventoryModal({ isOpen, onClose, inventory, onUpdateSto
                   return (
                     <tr key={item.id}>
                       <td>
-                        <strong style={{ fontSize: '13px' }}>{item.name}</strong>
-                        <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{item.description}</div>
+                        {canEditDetails ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                            <input
+                              type="text"
+                              value={item.name || ''}
+                              onChange={(e) => handleDetailChange(activeTab, item.id, 'name', e.target.value)}
+                              className="form-input"
+                              placeholder="Item name"
+                              style={{ padding: '4px 8px', fontSize: '12.5px', fontWeight: 700 }}
+                              required
+                            />
+                            <textarea
+                              rows={2}
+                              value={item.description || ''}
+                              onChange={(e) => handleDetailChange(activeTab, item.id, 'description', e.target.value)}
+                              className="form-textarea"
+                              placeholder="Item description"
+                              style={{ padding: '5px 8px', fontSize: '11.5px', color: 'var(--text-secondary)', resize: 'vertical', lineHeight: 1.35 }}
+                            />
+                          </div>
+                        ) : (
+                          <>
+                            <strong style={{ fontSize: '13px' }}>{item.name}</strong>
+                            <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{item.description}</div>
+                          </>
+                        )}
                       </td>
+                      {canEditDetails && (
+                        <td>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                            <input
+                              type="text"
+                              value={item.category || ''}
+                              onChange={(e) => handleDetailChange(activeTab, item.id, 'category', e.target.value)}
+                              className="form-input"
+                              placeholder="Category"
+                              style={{ padding: '4px 8px', fontSize: '12px' }}
+                            />
+                            <input
+                              type="text"
+                              value={item.unit || ''}
+                              onChange={(e) => handleDetailChange(activeTab, item.id, 'unit', e.target.value)}
+                              className="form-input"
+                              placeholder="Unit"
+                              style={{ padding: '4px 8px', fontSize: '11.5px' }}
+                            />
+                          </div>
+                        </td>
+                      )}
                       <td>
                         <span style={{ fontWeight: 700, color: 'var(--primary)' }}>{itemData.issued || 0}</span>
                       </td>
@@ -140,7 +253,7 @@ export default function InventoryModal({ isOpen, onClose, inventory, onUpdateSto
           <div className="modal-footer-btns">
             {saveSuccess && (
               <span style={{ color: '#16a34a', fontWeight: 700, fontSize: '13px', marginRight: 'auto', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <CheckCircle2 size={16} /> Inventory levels updated!
+                <CheckCircle2 size={16} /> Inventory updated!
               </span>
             )}
             <button type="button" className="btn-secondary" onClick={onClose}>

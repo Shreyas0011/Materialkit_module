@@ -17,16 +17,15 @@ import {
 export default function IssueKitModal({ 
   student, 
   currentUser, 
+  catalog,
   isOpen, 
   onClose, 
   onConfirmIssue,
   onResetKit
 }) {
-  if (!isOpen || !student) return null;
-
-  const division = student.division;
+  const division = student?.division || 'college';
   const divisionMeta = DIVISION_META[division] || DIVISION_META.college;
-  const kitItems = getKitItemsForDivision(division);
+  const kitItems = catalog?.[division] || getKitItemsForDivision(division);
   const progress = calculateStudentKitProgress(student);
 
   const [selectedItems, setSelectedItems] = useState({});
@@ -36,10 +35,12 @@ export default function IssueKitModal({
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
+    if (!isOpen || !student) return;
     const initialSelected = {};
     const initialSizes = {};
+    const items = catalog?.[student.division] || getKitItemsForDivision(student.division);
 
-    kitItems.forEach(item => {
+    items.forEach(item => {
       const isAlreadyCollected = student.collectedItems?.[item.id]?.isCollected;
       initialSelected[item.id] = !isAlreadyCollected;
       initialSizes[item.id] = 
@@ -51,8 +52,20 @@ export default function IssueKitModal({
 
     setSelectedItems(initialSelected);
     setSizes(initialSizes);
+    setStaffName(currentUser?.name || 'Vani Sridhar');
     setNotes('');
-  }, [student, isOpen]);
+  }, [student, isOpen, currentUser?.name, catalog]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
+  if (!isOpen || !student) return null;
 
   const handleToggleItem = (itemId) => {
     setSelectedItems(prev => ({ ...prev, [itemId]: !prev[itemId] }));
@@ -109,7 +122,7 @@ export default function IssueKitModal({
 
   return (
     <div className="modal-overlay active" onClick={onClose}>
-      <div className="modal-container modal-lg" onClick={e => e.stopPropagation()}>
+      <div className="modal-container modal-lg" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
         {/* Modal Header */}
         <div className="modal-header">
           <h3 className="modal-title">
@@ -285,7 +298,7 @@ export default function IssueKitModal({
             >
               <CheckCircle2 size={15} />
               <span>
-                {isSubmitting ? 'Dispensing...' : `Confirm & Issue (${selectedCount} Items)`}
+                {isSubmitting ? 'Dispensing...' : `Confirm & Issue (${selectedCount} ${selectedCount === 1 ? 'Item' : 'Items'})`}
               </span>
             </button>
           </div>
